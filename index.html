@@ -31,28 +31,21 @@
     bottom: 18px;
     width: 68px; height: 68px;
     border-radius: 50%;
-    border: 3px solid #EE6723;
-    background: rgba(18, 16, 20, 0.82);
-    color: #FFF3E2;
+    border: 3px solid rgba(255, 215, 0, 0.7);
+    background: rgba(0, 155, 58, 0.35);
+    color: #fff;
     font: bold 24px Arial, sans-serif;
-    box-shadow: 0 4px 0 rgba(0,0,0,0.55);
     touch-action: none;
     user-select: none;
     -webkit-user-select: none;
     -webkit-tap-highlight-color: transparent;
     z-index: 10;
   }
-  #touch button:active { background: rgba(238, 103, 35, 0.55); }
+  #touch button:active { background: rgba(255, 215, 0, 0.45); }
   #tL { left: 18px; }
   #tR { left: 100px; }
-  #tJ { right: 100px; }
-  #tA {
-    right: 18px;
-    background: linear-gradient(180deg, #FF8438, #E05A10);
-    border-color: #FFE3C4;
-    color: #fff;
-  }
-  #touch #tA:active { background: #C64A08; }
+  #tJ { right: 100px; background: rgba(0, 119, 139, 0.4); }
+  #tA { right: 18px; background: rgba(255, 107, 0, 0.45); }
   #touch #tA { font-size: 13px; }
 </style>
 </head>
@@ -82,8 +75,9 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const FLOOR = 440;                       // ground line (feet / ball rest here)
 const COURT = { left: 40, right: 736 };  // playable x range
 const CX = W / 2;
-const HOOP = { x: 707, y: 267, rimHalf: 16 }; // rim center, ~2 player-heights up (scaled with 32px sprites)
+const HOOP = { x: 703, y: 267, rimHalf: 20 }; // rim center, ~2 player-heights up; rim/board/net/ball drawn 25% larger than the 32px-sprite original
 const BB_X = 724;                        // backboard face
+const BALL_R = 10;                       // ball radius (25% up from 8)
 const THREE_X = 230;                     // 3-pt line: horizontal distance from hoop
 const WIN_SCORE = 21;
 const GAME_TIME = 120; // seconds
@@ -164,11 +158,12 @@ const Leaderboard = (() => {
   return { submitScore, fetchTopScores, isLive: live };
 })();
 
-// ============================================================ player looks (big-head cartoon rendering)
-// Players are drawn as smooth vector cartoons every frame — big heads, shaded
-// limbs, outlined shapes (Basket Bros / NBA Jam energy, not pixel art).
-// A "look" is derived per game: team decides the kit, the name decides the face.
+// ============================================================ procedural pixel-art sprites
+// 32x32 big-head figures generated at load into offscreen canvases, drawn at 2x.
+// Per team: idle x2, run x4, jump x1, shoot x2.
+const SPRITE_PX = 32, SPRITE_SCALE = 2, SPRITE_SIZE = SPRITE_PX * SPRITE_SCALE;
 
+// deterministic per-name looks: a given name always gets the same face
 function nameHash(s) {
   let h = 0;
   for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
@@ -176,36 +171,121 @@ function nameHash(s) {
 }
 function faceFor(name) {
   const h = nameHash(name);
-  return { eyes: h % 3, brows: ((h / 3) | 0) % 3, mouth: ((h / 9) | 0) % 3, num: h % 100 };
+  return { eyes: h % 3, brows: ((h / 3) | 0) % 3, mouth: ((h / 9) | 0) % 3 };
 }
 const JAM_SKINS = ['#5C3317', '#8D5524', '#6E4023'];
-const JAM_HAIR = ['locs', 'fade', 'hitop'];
+const JAM_HAIR = ['locs', 'hitop', 'none'];
 
-function shade(col, f) { // lighten (f>0) or darken (f<0) a #rrggbb or rgb() color
-  let n;
-  if (col[0] === '#') n = parseInt(col.slice(1), 16);
-  else {
-    const m = col.match(/(\d+)\D+(\d+)\D+(\d+)/);
-    n = (+m[1] << 16) | (+m[2] << 8) | +m[3];
+function makeSpriteSet(teamIdx, skin, hairStyle, face) {
+  const MAIN = TEAMS[teamIdx].main, ACC = TEAMS[teamIdx].accent;
+  const HAIR = '#161616', SHOE = '#F2F2F2', EYE = '#0E0E0E', MOUTH = '#2E1808', SHORTS = '#141414';
+  const F = face || { eyes: 0, brows: 0, mouth: 0 };
+
+  function frame(opts) {
+    const c = document.createElement('canvas');
+    c.width = SPRITE_PX; c.height = SPRITE_PX;
+    const g = c.getContext('2d');
+    const px = (x, y, w, h, col) => { g.fillStyle = col; g.fillRect(x, y, w, h); };
+    const b = opts.bob || 0; // head bob offset (feet stay planted)
+    const onFire = !!opts.fireFace;
+
+    // --- big head (rows 0..14, +b)
+    px(8, 1 + b, 16, 4, HAIR);                                    // hair cap
+    if (hairStyle === 'hitop') px(9, b, 14, 1, HAIR);             // hi-top fade
+    if (hairStyle === 'locs') { px(6, 5 + b, 1, 6, HAIR); px(25, 5 + b, 1, 6, HAIR); } // side locs
+    px(8, 5 + b, 16, 2, ACC);                                     // headband
+    px(8, 7 + b, 16, 8, skin);                                    // face
+    px(7, 9 + b, 1, 4, skin); px(24, 9 + b, 1, 4, skin);          // ears
+
+    // --- expressive face: brows / eyes / mouth vary per player, snarl when on fire
+    const eyeCol = onFire ? '#E03000' : EYE;
+    if (onFire || F.brows === 2) {                                // angled game-face brows
+      px(11, 9 + b, 3, 1, HAIR); px(18, 9 + b, 3, 1, HAIR);
+      px(13, 10 + b, 1, 1, HAIR); px(18, 10 + b, 1, 1, HAIR);
+    } else if (F.brows === 1) {                                   // flat brows
+      px(11, 9 + b, 3, 1, HAIR); px(18, 9 + b, 3, 1, HAIR);
+    }
+    if (F.eyes === 1) {                                           // narrowed
+      px(12, 11 + b, 2, 1, eyeCol); px(18, 11 + b, 2, 1, eyeCol);
+    } else if (F.eyes === 2) {                                    // wide with whites
+      px(11, 10 + b, 3, 2, '#F4F4F4'); px(18, 10 + b, 3, 2, '#F4F4F4');
+      px(12, 10 + b, 2, 2, eyeCol); px(19, 10 + b, 2, 2, eyeCol);
+    } else {                                                      // classic
+      px(12, 10 + b, 2, 2, eyeCol); px(18, 10 + b, 2, 2, eyeCol);
+    }
+    if (onFire) {                                                 // gritted snarl
+      px(13, 12 + b, 6, 2, '#7A1010'); px(14, 12 + b, 4, 1, '#F4F4F4');
+    } else if (F.mouth === 1) {                                   // grin
+      px(13, 13 + b, 5, 1, MOUTH); px(12, 12 + b, 1, 1, MOUTH); px(18, 12 + b, 1, 1, MOUTH);
+    } else if (F.mouth === 2) {                                   // open (mid-shout)
+      px(14, 12 + b, 3, 2, MOUTH);
+    } else {                                                      // neutral
+      px(14, 13 + b, 4, 1, MOUTH);
+    }
+
+    // --- jersey (rows 15..20)
+    px(10, 15, 12, 1, ACC);                                       // shoulder trim
+    px(10, 16, 12, 5, MAIN);                                      // jersey
+    px(14, 17, 4, 2, ACC);                                        // number blob
+
+    // --- shorts (rows 21..22)
+    px(10, 21, 12, 1, ACC);
+    px(10, 22, 12, 1, SHORTS);
+
+    // --- legs + shoes (rows 23..31)
+    switch (opts.legs) {
+      case 'stand':
+        px(12, 23, 2, 6, skin); px(18, 23, 2, 6, skin);
+        px(11, 29, 4, 3, SHOE); px(17, 29, 4, 3, SHOE);
+        break;
+      case 'together':
+        px(14, 23, 2, 6, skin); px(16, 23, 2, 6, skin);
+        px(13, 29, 4, 3, SHOE); px(16, 29, 4, 3, SHOE);
+        break;
+      case 'runA': // left leg striding, right trailing
+        px(9, 23, 3, 5, skin); px(8, 28, 4, 3, SHOE);
+        px(19, 23, 3, 4, skin); px(20, 26, 4, 3, SHOE);
+        break;
+      case 'runB': // mirror of runA
+        px(20, 23, 3, 5, skin); px(20, 28, 4, 3, SHOE);
+        px(10, 23, 3, 4, skin); px(8, 26, 4, 3, SHOE);
+        break;
+      case 'tuck': // knees up mid-air
+        px(12, 23, 2, 3, skin); px(18, 23, 2, 3, skin);
+        px(11, 26, 4, 3, SHOE); px(17, 26, 4, 3, SHOE);
+        break;
+    }
+
+    // --- arms (drawn last, in front of torso)
+    switch (opts.arms) {
+      case 'down':   px(8, 16, 2, 6, skin); px(22, 16, 2, 6, skin); break;
+      case 'swingA': px(8, 15, 2, 4, skin); px(22, 17, 2, 6, skin); break;
+      case 'swingB': px(8, 17, 2, 6, skin); px(22, 15, 2, 4, skin); break;
+      case 'up':     px(5, 9 + b, 3, 7, skin); px(24, 9 + b, 3, 7, skin); break;   // windup by the ears
+      case 'extend': px(5, 4 + b, 3, 11, skin); px(24, 4 + b, 3, 11, skin); break; // full overhead release
+    }
+    return c;
   }
-  const ch = i => {
-    let v = (n >> (16 - 8 * i)) & 255;
-    v = f > 0 ? v + (255 - v) * f : v * (1 + f);
-    return Math.round(Math.max(0, Math.min(255, v)));
-  };
-  return 'rgb(' + ch(0) + ',' + ch(1) + ',' + ch(2) + ')';
+
+  const set = fireFace => ({
+    idle:  [frame({ arms: 'down', legs: 'stand', bob: 0, fireFace }),
+            frame({ arms: 'down', legs: 'stand', bob: 1, fireFace })],
+    run:   [frame({ arms: 'swingA', legs: 'runA', fireFace }),
+            frame({ arms: 'down', legs: 'together', bob: 1, fireFace }),
+            frame({ arms: 'swingB', legs: 'runB', fireFace }),
+            frame({ arms: 'down', legs: 'together', bob: 0, fireFace })],
+    jump:  [frame({ arms: 'up', legs: 'tuck', fireFace })],
+    shoot: [frame({ arms: 'up', legs: 'stand', fireFace }),
+            frame({ arms: 'extend', legs: 'tuck', fireFace })],
+  });
+  return { norm: set(false), fire: set(true) }; // fire mode wears the snarl
 }
 
-const LOOKS = [
-  { skin: '#5C3317', hair: 'locs', face: faceFor('GIOVANNI') },
-  { skin: '#8D5524', hair: 'fade', face: faceFor('BUDDY') },
+const SPRITES = [
+  makeSpriteSet(0, '#5C3317', 'locs'),   // Jamaica P1 — deep brown skin, side locs
+  makeSpriteSet(1, '#8D5524', 'hitop'),  // opponent slot — regenerated per game via setOpponent
 ];
-function rollLooks() { // called by startGame after names roll
-  const jh = nameHash(TEAMS[0].playerName);
-  LOOKS[0] = { skin: JAM_SKINS[jh % 3], hair: JAM_HAIR[((jh / 3) | 0) % 3], face: faceFor(TEAMS[0].playerName) };
-  const oh = TEAMS[1].hair === 'none' ? 'fade' : (TEAMS[1].hair || 'fade');
-  LOOKS[1] = { skin: TEAMS[1].skin || '#8D5524', hair: oh, face: faceFor(TEAMS[1].playerName) };
-}
+
 // ============================================================ FIBA opponent roster
 // TEAMS[1] is the mutable opponent slot; ROSTER is the source of truth it's filled
 // from. pool: 'carib' (dynasty qualifiers draw) | 'world' (world-cup draw) |
@@ -334,7 +414,7 @@ const players = [0, 1].map(i => ({
 
 const ball = {
   mode: 'loose', // loose | held | flight
-  x: CX, y: FLOOR - 11, vx: 0, vy: 0,
+  x: CX, y: FLOOR - BALL_R, vx: 0, vy: 0,
   holder: null, flight: null,
 };
 
@@ -361,7 +441,10 @@ function startGame() {
   if (mode === 'arcade') pickArcadeOpponent();
   rollName(TEAMS[0]); // both slots roll from whoever's pool occupies them
   rollName(TEAMS[1]);
-  rollLooks(); // one path for every mode: name decides the face, team decides the kit
+  // one regeneration path for every mode: name decides the face, team decides the kit
+  const jh = nameHash(TEAMS[0].playerName);
+  SPRITES[0] = makeSpriteSet(0, JAM_SKINS[jh % 3], JAM_HAIR[((jh / 3) | 0) % 3], faceFor(TEAMS[0].playerName));
+  SPRITES[1] = makeSpriteSet(1, TEAMS[1].skin || '#8D5524', TEAMS[1].hair || 'hitop', faceFor(TEAMS[1].playerName));
   scores = [0, 0];
   timeLeft = GAME_TIME;
   suddenDeath = false;
@@ -426,42 +509,6 @@ function openBoard() {
 }
 
 function showBanner(text, dur = 2) { banner = { text, t: dur }; }
-
-// ============================================================ effects (particles)
-const fxParts = [];
-function spawnBurst(x, y, col, n, speed) {
-  for (let i = 0; i < n; i++) {
-    const a = Math.random() * Math.PI * 2, v = (0.4 + Math.random() * 0.6) * (speed || 260);
-    fxParts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 60,
-                   t: 0, dur: 0.4 + Math.random() * 0.3, r: 2 + Math.random() * 3, col, grav: 700 });
-  }
-}
-function spawnDust(x, y) {
-  for (let i = 0; i < 7; i++) {
-    fxParts.push({ x: x + (Math.random() - 0.5) * 26, y: y - 2,
-                   vx: (Math.random() - 0.5) * 130, vy: -(20 + Math.random() * 60),
-                   t: 0, dur: 0.35 + Math.random() * 0.25, r: 3 + Math.random() * 3.5,
-                   col: 'rgba(200,180,150,0.55)', grav: 60 });
-  }
-}
-function updateFX(dt) {
-  for (let i = fxParts.length - 1; i >= 0; i--) {
-    const q = fxParts[i];
-    q.t += dt;
-    if (q.t >= q.dur) { fxParts.splice(i, 1); continue; }
-    q.vy += q.grav * dt;
-    q.x += q.vx * dt; q.y += q.vy * dt;
-  }
-}
-function renderFX() {
-  fxParts.forEach(q => {
-    ctx.save();
-    ctx.globalAlpha = 1 - q.t / q.dur;
-    ctx.fillStyle = q.col;
-    ctx.beginPath(); ctx.arc(q.x, q.y, q.r * (1 - q.t / q.dur * 0.5), 0, Math.PI * 2); ctx.fill();
-    ctx.restore();
-  });
-}
 
 // ============================================================ audio (procedural, Web Audio API)
 let AC = null;
@@ -692,8 +739,7 @@ function defenderInLane(p) {
 
 function startDunk(p) {
   const make = p.fireShots > 0 || Math.random() < 0.9; // flushes most of the time
-  // body finishes LEFT of the rim with the slam hand above it — never through the hoop
-  p.dunk = { t: 0, dur: 0.45, sx: p.x, sy: p.y, tx: HOOP.x - 32, ty: HOOP.y + 50, make };
+  p.dunk = { t: 0, dur: 0.45, sx: p.x, sy: p.y, tx: HOOP.x - 22, ty: HOOP.y - 6, make };
   p.fx = 1; // face the hoop
   p.jumpT = 0;
 }
@@ -707,8 +753,6 @@ function reachRim(p) { // dunk flight arrives at the rim
     playDunk();
     shake = 0.35;
     hoopFlash = 0.6;
-    spawnBurst(HOOP.x, HOOP.y, '#FFD700', 16, 300);
-    spawnBurst(HOOP.x, HOOP.y, '#FF7A1A', 8, 180);
     showBanner(TEAMS[p.team].playerName + ' THROWS IT DOWN!', 1.6);
     ball.mode = 'loose'; ball.holder = null;
     ball.x = HOOP.x; ball.y = HOOP.y + 12; ball.vx = 0; ball.vy = 160;
@@ -1068,7 +1112,6 @@ function update(dt) {
 
   hoopFlash = Math.max(0, hoopFlash - dt);
   shake = Math.max(0, shake - dt);
-  updateFX(dt);
 
   if (mode !== 'practice') {
     cpuUpdate(dt);
@@ -1103,17 +1146,17 @@ function updatePlayer(p, ax, dt) {
     const d = p.dunk;
     p.vx = 0; p.vy = 0; p.grounded = false;
     if (d.hang !== undefined) {
-      // hanging on the rim: hands at rim height, body dangling below
+      // hanging on the rim
       d.hang -= dt;
-      p.x = HOOP.x - 34 + Math.sin(tGlobal * 9) * 3; // dangling in front of the rim, hands on the iron
-      p.y = HOOP.y + 74 + Math.sin(tGlobal * 9) * 2.5;
+      p.x = d.tx;
+      p.y = d.ty + Math.sin(tGlobal * 9) * 2.5;
       if (d.hang <= 0) finishDunk(p);
       return;
     }
     d.t += dt;
     const u = Math.min(1, d.t / d.dur);
     p.x = d.sx + (d.tx - d.sx) * u;
-    p.y = d.sy + (d.ty - d.sy) * u - 80 * Math.sin(Math.PI * u);
+    p.y = d.sy + (d.ty - d.sy) * u - 46 * Math.sin(Math.PI * u);
     if (u >= 1) reachRim(p);
     return;
   }
@@ -1131,10 +1174,7 @@ function updatePlayer(p, ax, dt) {
   p.vy += GRAV * dt;
   p.y += p.vy * dt;
   const sy = standY(p);
-  if (p.y >= sy) {
-    if (!p.grounded && p.vy > 560) spawnDust(p.x, FLOOR + 2);
-    p.y = sy; p.vy = 0; p.grounded = true;
-  }
+  if (p.y >= sy) { p.y = sy; p.vy = 0; p.grounded = true; }
   else p.grounded = false;
 
   if (Math.abs(p.vx) > 15) p.fx = Math.sign(p.vx);
@@ -1145,12 +1185,7 @@ function updatePlayer(p, ax, dt) {
 function updateBall(dt) {
   if (ball.mode === 'held') {
     const h = ball.holder;
-    if (h.dunk) { // ball rides the dunk pose: cocked behind the head, then whipped through
-      const u = h.dunk.hang !== undefined ? 1 : Math.min(1, h.dunk.t / h.dunk.dur);
-      if (u < 0.7) { ball.x = h.x - h.fx * 7; ball.y = h.y - 72; }
-      else { ball.x = h.x + h.fx * 30; ball.y = h.y - 50; }
-      return;
-    }
+    if (h.dunk) { ball.x = h.x + h.fx * 10; ball.y = h.y - 34; return; } // ball cocked overhead
     ball.x = h.x + h.fx * 26;
     ball.y = h.y - 3;
     return;
@@ -1159,10 +1194,6 @@ function updateBall(dt) {
   if (ball.mode === 'flight') {
     const f = ball.flight;
     f.t += dt;
-    if (f.fire && Math.random() < 0.7) {
-      fxParts.push({ x: ball.x, y: ball.y, vx: (Math.random() - 0.5) * 40, vy: -30 - Math.random() * 50,
-                     t: 0, dur: 0.3, r: 4 + Math.random() * 3, col: 'rgba(255,120,20,0.7)', grav: -150 });
-    }
     const u = Math.min(1, f.t / f.dur);
     ball.x = f.sx + (f.tx - f.sx) * u;
     ball.y = f.sy + (f.ty - f.sy) * u - f.peak * Math.sin(Math.PI * u); // real arc over the rim
@@ -1196,7 +1227,7 @@ function updateBall(dt) {
   ball.vy += BALL_GRAV * dt;
   ball.x += ball.vx * dt;
   ball.y += ball.vy * dt;
-  const rest = FLOOR - 11;
+  const rest = FLOOR - BALL_R;
   if (ball.y > rest) {
     ball.y = rest;
     if (ball.vy > 90) { ball.vy = -ball.vy * 0.55; playBounce(); }
@@ -1204,8 +1235,8 @@ function updateBall(dt) {
   }
   const rolling = ball.y >= rest - 0.5 && ball.vy === 0;
   ball.vx *= Math.max(0, 1 - (rolling ? 1.8 : 0.15) * dt);
-  if (ball.x < COURT.left + 11) { ball.x = COURT.left + 11; ball.vx = -ball.vx * 0.7; }
-  if (ball.x > BB_X - 11) { ball.x = BB_X - 11; ball.vx = -ball.vx * 0.7; }
+  if (ball.x < COURT.left + BALL_R) { ball.x = COURT.left + BALL_R; ball.vx = -ball.vx * 0.7; }
+  if (ball.x > BB_X - BALL_R) { ball.x = BB_X - BALL_R; ball.vx = -ball.vx * 0.7; }
 
   // pickup on contact
   for (const p of players) {
@@ -1227,67 +1258,6 @@ function rrect(x, y, w, h, r) {
   ctx.arcTo(x, y + h, x, y, r);
   ctx.arcTo(x, y, x + w, y, r);
   ctx.closePath();
-}
-
-// ---- UI chrome helpers: chunky panels + buttons with hard shadows
-function drawPanel(x, y, w, h, border, r) {
-  r = r || 12;
-  ctx.save();
-  ctx.fillStyle = 'rgba(0,0,0,0.45)';
-  rrect(x, y + 5, w, h, r); ctx.fill();
-  const g = ctx.createLinearGradient(0, y, 0, y + h);
-  g.addColorStop(0, '#1C1826'); g.addColorStop(1, '#100D18');
-  ctx.fillStyle = g;
-  rrect(x, y, w, h, r); ctx.fill();
-  ctx.strokeStyle = border || '#EE6723'; ctx.lineWidth = 3;
-  rrect(x, y, w, h, r); ctx.stroke();
-  ctx.strokeStyle = 'rgba(255,255,255,0.08)'; ctx.lineWidth = 1.5;
-  ctx.beginPath(); ctx.moveTo(x + r, y + 3.5); ctx.lineTo(x + w - r, y + 3.5); ctx.stroke();
-  ctx.restore();
-}
-function drawBtn(rct, label, opts) {
-  opts = opts || {};
-  const { x, y, w, h } = rct;
-  const v = opts.variant || 'menu', sel = !!opts.sel;
-  let fill, border, txt;
-  if (v === 'primary') { fill = ['#00B052', '#007A36']; border = '#FED100'; txt = '#FFFFFF'; }
-  else if (v === 'ghost') { fill = ['rgba(22,22,30,0.85)', 'rgba(14,14,20,0.85)']; border = 'rgba(154,176,200,0.55)'; txt = '#9AB0C8'; }
-  else if (sel) { fill = ['#FF8438', '#E05A10']; border = '#FFE3C4'; txt = '#FFFFFF'; }
-  else { fill = ['#FFF6E8', '#F5DFC0']; border = '#E85D04'; txt = '#9A3412'; }
-  ctx.save();
-  ctx.fillStyle = 'rgba(0,0,0,0.5)';
-  rrect(x, y + 4, w, h, 10); ctx.fill();
-  const g = ctx.createLinearGradient(0, y, 0, y + h);
-  g.addColorStop(0, fill[0]); g.addColorStop(1, fill[1]);
-  ctx.fillStyle = g;
-  rrect(x, y, w, h, 10); ctx.fill();
-  ctx.strokeStyle = border; ctx.lineWidth = 3;
-  rrect(x, y, w, h, 10); ctx.stroke();
-  ctx.font = opts.font || 'bold 18px Arial, sans-serif';
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  if (v !== 'ghost') {
-    ctx.fillStyle = 'rgba(0,0,0,0.35)';
-    ctx.fillText(label, x + w / 2, y + h / 2 + 2);
-  }
-  ctx.fillStyle = txt;
-  ctx.fillText(label, x + w / 2, y + h / 2);
-  ctx.restore();
-}
-function drawLogo(cx, cy, size) {
-  ctx.save();
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.font = '900 ' + size + 'px Arial, sans-serif';
-  ctx.lineJoin = 'round';
-  ctx.fillStyle = '#00541F';
-  ctx.fillText('JA JAM', cx + size * 0.06, cy + size * 0.08);
-  ctx.lineWidth = size * 0.14;
-  ctx.strokeStyle = '#120D06';
-  ctx.strokeText('JA JAM', cx, cy);
-  const g = ctx.createLinearGradient(0, cy - size * 0.5, 0, cy + size * 0.5);
-  g.addColorStop(0, '#FFE95C'); g.addColorStop(0.55, '#FED100'); g.addColorStop(1, '#EE6723');
-  ctx.fillStyle = g;
-  ctx.fillText('JA JAM', cx, cy);
-  ctx.restore();
 }
 
 // ============================================================ render
@@ -1312,12 +1282,12 @@ function render() {
   renderHUD();
 
   // ground shadows (shrink with height)
-  const ballH = clamp(1 - (FLOOR - 11 - ball.y) / 300, 0.35, 1);
-  renderShadow(ball.x, FLOOR + 4, 13 * ballH + 4, 5, 0.35 * ballH);
+  const ballH = clamp(1 - (FLOOR - BALL_R - ball.y) / 300, 0.35, 1);
+  renderShadow(ball.x, FLOOR + 4, 10 * ballH + 3, 4, 0.35 * ballH);
   players.forEach(p => {
     if (mode === 'practice' && p.team === 1) return; // absent opponent casts no shadow
     const k = clamp(1 - (standY(p) - p.y) / 200, 0.45, 1);
-    renderShadow(p.x, FLOOR + 5, 33 * k, 8, 0.3 * k);
+    renderShadow(p.x, FLOOR + 5, 26 * k, 7, 0.3 * k);
   });
 
   players.forEach(p => {
@@ -1326,7 +1296,6 @@ function render() {
   });
   renderBall();
   renderHoop(); // rim + net render in front of the ball
-  renderFX();
 
   if (banner && banner.text) renderBanner();
   if (state === 'over') renderWin();
@@ -1343,8 +1312,20 @@ function renderPause() {
   ctx.fillStyle = '#FFD700';
   ctx.fillText('PAUSED', CX, 190);
 
-  drawBtn(resumeRect(), 'RESUME', { variant: 'primary' });
-  drawBtn(quitRect(), 'QUIT  [Q]', { variant: 'ghost' });
+  const r = resumeRect(), q = quitRect();
+  ctx.fillStyle = '#009B3A';
+  rrect(r.x, r.y, r.w, r.h, 10); ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#FFD700';
+  ctx.stroke();
+  ctx.font = 'bold 17px Arial, sans-serif';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText('RESUME', r.x + r.w / 2, r.y + r.h / 2);
+  ctx.strokeStyle = 'rgba(154,176,200,0.7)';
+  ctx.lineWidth = 2;
+  rrect(q.x, q.y, q.w, q.h, 10); ctx.stroke();
+  ctx.fillStyle = '#9AB0C8';
+  ctx.fillText('QUIT  [Q]', q.x + q.w / 2, q.y + q.h / 2);
 
   ctx.font = '13px "Courier New", monospace';
   ctx.fillStyle = '#9AB0C8';
@@ -1362,510 +1343,156 @@ function renderShadow(x, y, rx, ry, alpha) {
 }
 
 function renderCourt() {
-  // arena backdrop: deep gradient + spotlight cones
-  const bg = ctx.createLinearGradient(0, 80, 0, FLOOR);
-  bg.addColorStop(0, '#101A2E');
-  bg.addColorStop(1, '#0A1020');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 90, W, FLOOR - 90);
-  ctx.save();
-  ctx.globalAlpha = 0.07;
-  ctx.fillStyle = '#BFD8FF';
-  [180, 480, 680].forEach(sx => {
-    ctx.beginPath();
-    ctx.moveTo(sx - 24, 88); ctx.lineTo(sx + 24, 88);
-    ctx.lineTo(sx + 120, FLOOR); ctx.lineTo(sx - 120, FLOOR);
-    ctx.closePath(); ctx.fill();
-  });
-  ctx.restore();
-
-  // crowd: rows of bobbing heads, back rows darker (cheap parallax)
-  for (let row = 0; row < 5; row++) {
-    const y0 = 128 + row * 44;
-    const dim = 0.35 + row * 0.14;
-    for (let i = 0; i < 27; i++) {
-      const seed = (i * 37 + row * 61) % 97;
-      if (seed % 5 === 0) continue;
-      const cxp = 12 + i * 30 + (row % 2) * 15;
-      const bobA = Math.sin(tGlobal * (1.6 + (seed % 5) * 0.35) + seed) * 2.2;
-      const shirt = ['#31435E', '#4A3A63', '#2E5546', '#5E4230', '#413F52'][seed % 5];
-      const skinT = ['#8D5524', '#C68642', '#5C3317', '#E0AC69'][seed % 4];
-      const sc = 0.72 + row * 0.09; // back rows smaller = depth
-      ctx.save();
-      ctx.globalAlpha = dim;
-      ctx.fillStyle = shirt;
-      rrect(cxp - 8 * sc, y0 + 10 + bobA, 16 * sc, 22 * sc, 5 * sc); ctx.fill();
-      ctx.fillStyle = skinT;
-      ctx.beginPath(); ctx.arc(cxp, y0 + 4 + bobA, 6.5 * sc, 0, Math.PI * 2); ctx.fill();
-      if (seed % 7 === 0) { // a fan waving
-        ctx.strokeStyle = skinT; ctx.lineWidth = 3; ctx.lineCap = 'round';
-        ctx.beginPath(); ctx.moveTo(cxp + 7, y0 + 12 + bobA);
-        ctx.lineTo(cxp + 12, y0 - 2 + bobA + Math.sin(tGlobal * 7 + seed) * 3);
-        ctx.stroke();
-      }
-      ctx.restore();
+  // stands backdrop
+  ctx.fillStyle = '#0D1B2E';
+  ctx.fillRect(0, 90, W, 312);
+  // crowd pixels (deterministic, no flicker)
+  const pal = ['#22344E', '#2E4A63', '#3C2E52', '#233F35', '#4A3A28'];
+  for (let ry = 0; ry < 6; ry++) {
+    for (let cx = 0; cx < 46; cx++) {
+      const seed = (cx * 31 + ry * 57) % 97;
+      if (seed % 3 === 0) continue;
+      ctx.fillStyle = pal[seed % 5];
+      ctx.fillRect(10 + cx * 17 + (ry % 2) * 8, 112 + ry * 46, 6, 6);
     }
   }
-
-  // courtside ad apron
-  const ap = ctx.createLinearGradient(0, 396, 0, FLOOR);
-  ap.addColorStop(0, '#131A28'); ap.addColorStop(1, '#0B111D');
-  ctx.fillStyle = ap;
-  ctx.fillRect(0, 396, W, FLOOR - 396);
-  ctx.fillStyle = 'rgba(255,255,255,0.06)';
-  ctx.fillRect(0, 396, W, 2);
-  // quiet accent strips instead of a text wall (color says it; words whisper)
-  [['#FED100', 90], ['#EE6723', 400], ['#00B45A', 700]].forEach(s => {
-    ctx.fillStyle = s[0] + '26';
-    ctx.fillRect(s[1] - 55, 414, 110, 7);
-  });
-  ctx.font = 'bold 12px Arial, sans-serif';
+  // courtside ad board
+  ctx.fillStyle = '#081120';
+  ctx.fillRect(0, 402, W, FLOOR - 402);
+  ctx.font = 'bold 15px "Courier New", monospace';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillStyle = 'rgba(255,255,255,0.14)';
-  ctx.fillText('JA JAM', 400, 407);
+  ctx.fillStyle = 'rgba(255,215,0,0.35)';
+  ctx.fillText('★ JA JAM ★', 150, 421);
+  ctx.fillStyle = 'rgba(0,194,221,0.35)';
+  ctx.fillText('★ JA JAM ★', 400, 421);
+  ctx.fillStyle = 'rgba(255,215,0,0.35)';
+  ctx.fillText('★ JA JAM ★', 650, 421);
 
-  // hardwood: gradient planks with lacquer sheen
-  const fg = ctx.createLinearGradient(0, FLOOR, 0, H);
-  fg.addColorStop(0, '#D8B278');
-  fg.addColorStop(0.35, '#C49B60');
-  fg.addColorStop(1, '#8E6B3C');
-  ctx.fillStyle = fg;
-  ctx.fillRect(0, FLOOR, W, H - FLOOR);
-  for (let x = 0; x < W; x += 46) {
-    ctx.fillStyle = (x / 46) % 2 ? 'rgba(80,50,15,0.10)' : 'rgba(255,240,210,0.07)';
-    ctx.fillRect(x, FLOOR, 46, H - FLOOR);
+  // hardwood floor band
+  ctx.fillStyle = '#C8A96E';
+  ctx.fillRect(0, FLOOR, W, 30);
+  for (let x = 0; x < W; x += 40) {
+    ctx.fillStyle = (x / 40) % 2 ? 'rgba(0,0,0,0.05)' : 'rgba(255,255,255,0.04)';
+    ctx.fillRect(x, FLOOR, 40, 30);
   }
-  ctx.fillStyle = 'rgba(60,36,10,0.25)';
-  ctx.fillRect(0, FLOOR + 26, W, 1.5);
-  // sheen
-  const sh = ctx.createLinearGradient(0, FLOOR, 0, FLOOR + 16);
-  sh.addColorStop(0, 'rgba(255,255,255,0.30)');
-  sh.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = sh;
-  ctx.fillRect(0, FLOOR, W, 16);
-  // painted key under the hoop
-  ctx.fillStyle = 'rgba(238,103,35,0.22)';
-  ctx.fillRect(HOOP.x - 120, FLOOR + 2, W - (HOOP.x - 120), 26);
-  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+  ctx.strokeStyle = '#FFFFFF';
   ctx.lineWidth = 3;
   ctx.beginPath(); ctx.moveTo(0, FLOOR + 1.5); ctx.lineTo(W, FLOOR + 1.5); ctx.stroke();
 
   // floor markings: 3-pt line + check-ball circle
   const tx = HOOP.x - THREE_X;
-  ctx.lineWidth = 2.5;
+  ctx.lineWidth = 2;
   ctx.beginPath(); ctx.moveTo(tx, FLOOR + 3); ctx.lineTo(tx, FLOOR + 28); ctx.stroke();
-  ctx.font = 'bold 11px "Courier New", monospace';
+  ctx.font = 'bold 10px "Courier New", monospace';
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillText('3PT', tx - 17, FLOOR + 14);
+  ctx.fillText('3PT', tx - 14, FLOOR + 14);
   ctx.save();
   ctx.globalAlpha = 0.5;
-  ctx.beginPath(); ctx.ellipse(340, FLOOR + 15, 42, 9, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(340, FLOOR + 15, 40, 8, 0, 0, Math.PI * 2); ctx.stroke();
   ctx.restore();
 }
 
 function renderHoop() {
   const hs = curHoopStyle(); // cosmetic colors only — geometry constants never move
-  // padded stanchion arm from the wall
-  ctx.lineCap = 'round';
-  ctx.strokeStyle = '#232C38'; ctx.lineWidth = 13;
-  ctx.beginPath(); ctx.moveTo(W, 206); ctx.lineTo(BB_X + 4, 216); ctx.stroke();
-  ctx.strokeStyle = '#38455A'; ctx.lineWidth = 9;
-  ctx.beginPath(); ctx.moveTo(W, 205); ctx.lineTo(BB_X + 4, 215); ctx.stroke();
-
-  // glass backboard with frame + specular streak
-  const bbTop = 183, bbH = 98, bbW = 13;
-  ctx.fillStyle = 'rgba(190,215,240,0.30)';
-  rrect(BB_X - 3, bbTop, bbW, bbH, 3); ctx.fill();
-  ctx.strokeStyle = hs.bb; ctx.lineWidth = 3;
-  rrect(BB_X - 3, bbTop, bbW, bbH, 3); ctx.stroke();
-  ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1.5;
-  ctx.beginPath(); ctx.moveTo(BB_X - 1, bbTop + 8); ctx.lineTo(BB_X + 6, bbTop + 30); ctx.stroke();
-  // shooter square hint at rim height
-  ctx.strokeStyle = hs.trim; ctx.lineWidth = 2.5;
-  ctx.strokeRect(BB_X - 3, HOOP.y - 26, 8, 22);
-
-  // rim: bracket, shadowed bar, highlight
-  ctx.fillStyle = shade(hs.rim, -0.35);
-  ctx.fillRect(HOOP.x + HOOP.rimHalf - 2, HOOP.y - 4, BB_X - (HOOP.x + HOOP.rimHalf) + 1, 7); // mount
-  ctx.fillStyle = shade(hs.rim, -0.4);
-  rrect(HOOP.x - HOOP.rimHalf - 3, HOOP.y - 1, HOOP.rimHalf * 2 + 7, 6, 3); ctx.fill();
+  // wall arm + backboard
+  // backboard 8x115 (was 6x92), bottom 15px below the rim (was 12)
+  ctx.fillStyle = '#33414F';
+  ctx.fillRect(BB_X + 8, HOOP.y - 73, W - BB_X - 8, 10);
+  ctx.fillStyle = hs.bb;
+  ctx.fillRect(BB_X, HOOP.y - 100, 8, 115);
+  ctx.fillStyle = hs.trim;
+  ctx.fillRect(BB_X - 5, HOOP.y - 5, 5, 10); // rim bracket
+  // rim
   ctx.fillStyle = hs.rim;
-  rrect(HOOP.x - HOOP.rimHalf - 3, HOOP.y - 3, HOOP.rimHalf * 2 + 7, 6, 3); ctx.fill();
-  ctx.fillStyle = 'rgba(255,255,255,0.35)';
-  rrect(HOOP.x - HOOP.rimHalf - 1, HOOP.y - 2.5, HOOP.rimHalf * 2 + 3, 1.8, 1); ctx.fill();
-
-  // net: diamond lattice, whips downward right after a bucket
-  const whip = hoopFlash > 0.32 ? (hoopFlash - 0.32) * 26 : 0;
-  const topY = HOOP.y + 3, midY = HOOP.y + 15 + whip * 0.6, botY = HOOP.y + 27 + whip;
-  const topXs = [], midXs = [], botXs = [];
-  for (let i = 0; i <= 4; i++) {
-    topXs.push(HOOP.x - HOOP.rimHalf + 2 + i * (HOOP.rimHalf * 2 - 4) / 4);
-    midXs.push(HOOP.x + (HOOP.x - HOOP.rimHalf + 2 + i * (HOOP.rimHalf * 2 - 4) / 4 - HOOP.x) * 0.72);
-    botXs.push(HOOP.x + (HOOP.x - HOOP.rimHalf + 2 + i * (HOOP.rimHalf * 2 - 4) / 4 - HOOP.x) * 0.5);
-  }
+  ctx.fillRect(HOOP.x - HOOP.rimHalf, HOOP.y - 2.5, HOOP.rimHalf * 2 + 1, 5);
+  // net (30px drop, was 24)
   ctx.strokeStyle = hs.net;
-  ctx.lineWidth = 1.6;
-  for (let i = 0; i < 4; i++) {
-    ctx.beginPath(); ctx.moveTo(topXs[i], topY); ctx.lineTo(midXs[i + 1], midY); ctx.lineTo(botXs[i], botY); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(topXs[i + 1], topY); ctx.lineTo(midXs[i], midY); ctx.lineTo(botXs[i + 1], botY); ctx.stroke();
+  ctx.lineWidth = 1.25;
+  for (let i = 0; i <= 4; i++) {
+    const nx = HOOP.x - HOOP.rimHalf + 4 + i * (HOOP.rimHalf * 2 - 8) / 4;
+    const cx2 = HOOP.x + (nx - HOOP.x) * 0.45;
+    ctx.beginPath(); ctx.moveTo(nx, HOOP.y + 2.5); ctx.lineTo(cx2, HOOP.y + 30); ctx.stroke();
   }
-  ctx.beginPath(); ctx.moveTo(botXs[0], botY); ctx.lineTo(botXs[4], botY); ctx.stroke();
-
+  ctx.beginPath(); ctx.moveTo(HOOP.x - HOOP.rimHalf * 0.55, HOOP.y + 30);
+  ctx.lineTo(HOOP.x + HOOP.rimHalf * 0.55, HOOP.y + 30); ctx.stroke();
   // score flash
   if (hoopFlash > 0) {
     const k = 1 - hoopFlash / 0.6;
     ctx.save();
     ctx.globalAlpha = 1 - k;
     ctx.strokeStyle = '#FFD700';
-    ctx.lineWidth = 6;
-    ctx.beginPath(); ctx.arc(HOOP.x, HOOP.y, 16 + k * 40, 0, Math.PI * 2); ctx.stroke();
+    ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.arc(HOOP.x, HOOP.y, 18 + k * 42, 0, Math.PI * 2); ctx.stroke();
     ctx.restore();
   }
 }
 
+function spriteFor(p) {
+  const s = p.fireShots > 0 ? SPRITES[p.team].fire : SPRITES[p.team].norm;
+  if (p.dunk) return s.shoot[1]; // full-extension slam pose for the whole flight
+  if (p.shootT > 0) return s.shoot[p.shootT > 0.3 ? 0 : 1]; // windup, then release
+  if (!p.grounded || p.jumpT > 0) return s.jump[0];
+  if (Math.abs(p.vx) > 40) return s.run[Math.floor(p.runT * 10) % 4];
+  return s.idle[Math.floor(tGlobal * 2.5) % 2];
+}
+
 function renderPlayer(p) {
   const team = TEAMS[p.team];
-  const look = LOOKS[p.team];
-  const F = look.face;
-  const onFire = p.fireShots > 0;
-  const footY = p.y + p.h / 2;
 
-  // fire aura under the body
-  if (onFire) {
+  // fire glow
+  if (p.fireShots > 0) {
     const flick = 0.55 + 0.45 * Math.sin(tGlobal * 18 + p.team * 3);
-    const g = ctx.createRadialGradient(p.x, p.y - 22, 10, p.x, p.y - 22, 78);
-    g.addColorStop(0, 'rgba(255,140,0,' + (0.6 * flick) + ')');
+    const g = ctx.createRadialGradient(p.x, p.y - 7, 8, p.x, p.y - 7, 56);
+    g.addColorStop(0, 'rgba(255,140,0,' + (0.65 * flick) + ')');
     g.addColorStop(1, 'rgba(255,60,0,0)');
     ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(p.x, p.y - 22, 78, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(p.x, p.y - 7, 56, 0, Math.PI * 2); ctx.fill();
   }
 
-  ctx.save();
-  ctx.translate(p.x, footY);
-  ctx.scale(p.fx < 0 ? -1.13 : 1.13, 1.13); // big-league scale
-
-  // ---- pose: joints in feet-origin local coords, +x = facing, -y = up
-  let legFar = { k: [-6, -15], a: [-9, 0] }, legNear = { k: [7, -15], a: [10, 0] };
-  let armFar = { e: [-17, -38], h: [-19, -24] }, armNear = { e: [19, -38], h: [21, -24] };
-  let lean = 0, bob = 0;
-  const carrying = ball.mode === 'held' && ball.holder === p && !p.dunk && p.shootT <= 0;
-
-  if (p.dunk) {
-    const d = p.dunk;
-    if (d.hang !== undefined) { // swinging on the rim, both hands up
-      armFar = { e: [6, -72], h: [10, -98] };
-      armNear = { e: [17, -72], h: [21, -98] };
-      legFar = { k: [-5, -11], a: [-10, 3] };
-      legNear = { k: [7, -11], a: [2, 5] };
-      lean = 0.07 * Math.sin(tGlobal * 9);
-    } else {
-      const u = Math.min(1, d.t / d.dur);
-      lean = 0.28 * u;
-      legFar = { k: [-10, -19], a: [-19, -7] };
-      legNear = { k: [12, -17], a: [19, -9] };
-      armFar = { e: [-15, -45], h: [-11, -30] };
-      armNear = u < 0.7
-        ? { e: [6, -68], h: [-9, -100] }   // tomahawk: ball cocked behind the head
-        : { e: [22, -62], h: [34, -78] };  // whipping through the rim
-    }
-  } else if (p.shootT > 0) {
-    if (p.shootT > 0.3) {
-      armFar = { e: [-9, -54], h: [4, -84] };
-      armNear = { e: [18, -54], h: [13, -86] };
-    } else {
-      armFar = { e: [-2, -72], h: [2, -102] };
-      armNear = { e: [13, -72], h: [9, -104] };
-    }
-    if (p.grounded) { legFar = { k: [-5, -15], a: [-8, 0] }; legNear = { k: [7, -15], a: [10, 0] }; }
-    else { legFar = { k: [-4, -19], a: [-8, -9] }; legNear = { k: [9, -19], a: [12, -11] }; }
-  } else if (!p.grounded) {
-    legFar = { k: [-3, -21], a: [-10, -9] };
-    legNear = { k: [10, -19], a: [4, -7] };
-    armFar = { e: [-17, -46], h: [-13, -60] };
-    armNear = { e: [21, -46], h: [27, -58] };
-  } else if (p.jumpT > 0) { // steal lunge
-    armNear = { e: [20, -40], h: [34, -33] };
-    armFar = { e: [-15, -40], h: [-11, -30] };
-    lean = 0.13;
-  } else if (Math.abs(p.vx) > 40) {
-    const s = Math.sin(p.runT * 13);
-    bob = Math.abs(Math.cos(p.runT * 13)) * 1.8;
-    legFar = { k: [-7 + 9 * s, -17], a: [-5 + 16 * s, s > 0 ? -7 : 0] };
-    legNear = { k: [7 - 9 * s, -17], a: [5 - 16 * s, s < 0 ? -7 : 0] };
-    armFar = { e: [-14 - 6 * s, -39], h: [-16 - 11 * s, -26 + 4 * s] };
-    armNear = { e: [16 + 6 * s, -39], h: [18 + 11 * s, -26 - 4 * s] };
-    lean = 0.08;
+  // pixel-art body: sprite bottom rides the player's feet (real jump arc shows)
+  const spr = spriteFor(p);
+  const footY = p.y + p.h / 2;
+  const dx = Math.round(p.x - SPRITE_SIZE / 2);
+  const dy = Math.round(footY - SPRITE_SIZE);
+  if (p.fx < 0) {
+    ctx.save();
+    ctx.scale(-1, 1);
+    ctx.drawImage(spr, -dx - SPRITE_SIZE, dy, SPRITE_SIZE, SPRITE_SIZE);
+    ctx.restore();
   } else {
-    bob = Math.sin(tGlobal * 3 + p.team * 2) * 1.4;
-  }
-  if (carrying) armNear = { e: [20, -42], h: [25, -31] };
-
-  if (lean) ctx.rotate(lean);
-  const shY = -52 - bob, hipY = -28, headY = -70 - bob;
-
-  const skin = look.skin, skinD = shade(skin, -0.3), skinL = shade(skin, 0.2);
-  const outline = 'rgba(16,12,9,0.7)';
-  const jersey = team.main, acc = team.accent;
-  const hairCol = '#181411';
-
-  const limb = (x1, y1, x2, y2, r, col) => {
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = outline; ctx.lineWidth = r * 2 + 3;
-    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
-    ctx.strokeStyle = col; ctx.lineWidth = r * 2;
-    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
-    // cylinder shading: key light top-left, core shadow bottom-right
-    ctx.strokeStyle = shade(col, 0.28); ctx.lineWidth = r * 0.9;
-    ctx.beginPath(); ctx.moveTo(x1 - 1.3, y1 - 1.6); ctx.lineTo(x2 - 1.3, y2 - 1.6); ctx.stroke();
-    ctx.strokeStyle = shade(col, -0.3); ctx.lineWidth = r * 0.75;
-    ctx.beginPath(); ctx.moveTo(x1 + 1.5, y1 + 1.7); ctx.lineTo(x2 + 1.5, y2 + 1.7); ctx.stroke();
-  };
-  const hand = (h, col) => {
-    ctx.fillStyle = col;
-    ctx.beginPath(); ctx.arc(h[0], h[1], 5.6, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = outline; ctx.lineWidth = 1.8; ctx.stroke();
-  };
-  const shoe = (ax, ay) => { // chunky sneaker pointing +x
-    ctx.fillStyle = '#F6F6F6';
-    rrect(ax - 9, ay - 9, 22, 10.5, 4.5); ctx.fill();
-    ctx.strokeStyle = outline; ctx.lineWidth = 2; ctx.stroke();
-    ctx.fillStyle = '#DDDDDD';
-    rrect(ax - 9, ay - 2.5, 22, 4, 2); ctx.fill();
-    ctx.strokeStyle = acc; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(ax - 3, ay - 7.5); ctx.quadraticCurveTo(ax + 4, ay - 4, ax + 11, ay - 6.5); ctx.stroke();
-    ctx.fillStyle = shade(jersey, -0.1);
-    rrect(ax - 9, ay - 9, 6, 6, 2.5); ctx.fill(); // heel patch
-  };
-
-  // ---- far side (shaded)
-  limb(-12, shY + 3, armFar.e[0], armFar.e[1], 5.4, shade(skin, -0.38));
-  limb(armFar.e[0], armFar.e[1], armFar.h[0], armFar.h[1], 4.8, shade(skin, -0.38));
-  hand(armFar.h, shade(skin, -0.38));
-  limb(-6, hipY + 5, legFar.k[0], legFar.k[1], 7, shade(skin, -0.42));
-  limb(legFar.k[0], legFar.k[1], legFar.a[0], legFar.a[1], 5.8, shade(skin, -0.42));
-  shoe(legFar.a[0], legFar.a[1]);
-
-  // ---- shorts + jersey (broad shoulders, tapered waist)
-  ctx.fillStyle = '#191920';
-  rrect(-13.5, hipY - 4, 27, 18, 7); ctx.fill();
-  ctx.strokeStyle = outline; ctx.lineWidth = 2.2; ctx.stroke();
-  ctx.fillStyle = acc; ctx.fillRect(-13.5, hipY + 10.5, 27, 3);
-  const jg = ctx.createLinearGradient(0, shY, 0, hipY + 2);
-  jg.addColorStop(0, shade(jersey, 0.3)); jg.addColorStop(0.6, jersey); jg.addColorStop(1, shade(jersey, -0.42));
-  ctx.beginPath();
-  ctx.moveTo(-16, shY - 2);
-  ctx.quadraticCurveTo(0, shY - 7, 16, shY - 2);   // shoulder line
-  ctx.lineTo(13, hipY + 4);
-  ctx.quadraticCurveTo(0, hipY + 7, -13, hipY + 4);
-  ctx.closePath();
-  ctx.fillStyle = jg; ctx.fill();
-  ctx.strokeStyle = outline; ctx.lineWidth = 2.4; ctx.stroke();
-  // volume: chest sheen + core shadow along the back edge
-  ctx.save();
-  ctx.globalAlpha = 0.22;
-  ctx.fillStyle = '#FFFFFF';
-  ctx.beginPath(); ctx.ellipse(-4, shY + 9, 7, 5, -0.4, 0, Math.PI * 2); ctx.fill();
-  ctx.globalAlpha = 0.25;
-  ctx.strokeStyle = '#000';
-  ctx.lineWidth = 3.5;
-  ctx.beginPath(); ctx.moveTo(-13.5, shY + 3); ctx.lineTo(-11.5, hipY + 2); ctx.stroke();
-  ctx.restore();
-  // shoulder caps
-  ctx.fillStyle = shade(jersey, 0.05);
-  ctx.beginPath(); ctx.arc(-14, shY + 1, 5.5, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.arc(14, shY + 1, 5.5, 0, Math.PI * 2); ctx.fill();
-  // side trim + neckline
-  ctx.strokeStyle = acc; ctx.lineWidth = 2.6;
-  ctx.beginPath(); ctx.moveTo(-14.5, shY + 1); ctx.lineTo(-12, hipY + 3); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(14.5, shY + 1); ctx.lineTo(12, hipY + 3); ctx.stroke();
-  ctx.strokeStyle = acc; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.arc(0, shY - 1, 6.5, 0.25, Math.PI - 0.25); ctx.stroke();
-  // jersey number (counter-flipped so it never mirrors)
-  ctx.save();
-  if (p.fx < 0) ctx.scale(-1, 1);
-  ctx.font = 'bold 12px Arial, sans-serif';
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillStyle = acc;
-  ctx.fillText(String(F.num), p.fx < 0 ? -1 : 1, shY + 15);
-  ctx.restore();
-
-  // ---- near side
-  limb(6, hipY + 5, legNear.k[0], legNear.k[1], 7, skin);
-  limb(legNear.k[0], legNear.k[1], legNear.a[0], legNear.a[1], 5.8, skin);
-  shoe(legNear.a[0], legNear.a[1]);
-  limb(12, shY + 3, armNear.e[0], armNear.e[1], 5.4, skin);
-  limb(armNear.e[0], armNear.e[1], armNear.h[0], armNear.h[1], 4.8, skin);
-  hand(armNear.h, skin);
-
-  // ---- the big head (chin overlaps the chest — pure big-head energy)
-  const hx = 3, hrx = 24, hry = 25;
-  ctx.beginPath(); ctx.arc(hx - 20, headY + 4, 6.2, 0, Math.PI * 2); // ear (back side)
-  ctx.fillStyle = skin; ctx.fill();
-  ctx.strokeStyle = outline; ctx.lineWidth = 2; ctx.stroke();
-  // drop shadow of the head onto the chest (ambient occlusion)
-  ctx.save();
-  ctx.globalAlpha = 0.28;
-  ctx.fillStyle = '#000';
-  ctx.beginPath(); ctx.ellipse(hx, headY + hry - 2, hrx * 0.7, 6, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.restore();
-  const hg = ctx.createRadialGradient(hx - 9, headY - 12, 4, hx + 2, headY + 3, hrx + 9);
-  hg.addColorStop(0, shade(skin, 0.55));
-  hg.addColorStop(0.32, shade(skin, 0.25));
-  hg.addColorStop(0.62, skin);
-  hg.addColorStop(0.85, shade(skin, -0.35));
-  hg.addColorStop(1, shade(skin, -0.6));
-  ctx.beginPath(); ctx.ellipse(hx, headY, hrx, hry, 0, 0, Math.PI * 2);
-  ctx.fillStyle = hg; ctx.fill();
-  ctx.strokeStyle = outline; ctx.lineWidth = 2.6; ctx.stroke();
-  // rim light on the lit edge + specular
-  ctx.save();
-  ctx.globalAlpha = 0.5;
-  ctx.strokeStyle = shade(skin, 0.55); ctx.lineWidth = 2.6;
-  ctx.beginPath(); ctx.ellipse(hx, headY, hrx - 2, hry - 2, 0, Math.PI * 1.05, Math.PI * 1.55); ctx.stroke();
-  ctx.globalAlpha = 0.5;
-  ctx.fillStyle = '#FFFFFF';
-  ctx.beginPath(); ctx.ellipse(hx - 9, headY - 12, 5.5, 3.6, -0.5, 0, Math.PI * 2); ctx.fill();
-  ctx.restore();
-
-  // hair (clipped to the skull so it hugs the curve)
-  ctx.save();
-  ctx.beginPath(); ctx.ellipse(hx, headY, hrx + 1, hry + 1, 0, 0, Math.PI * 2); ctx.clip();
-  ctx.fillStyle = hairCol;
-  if (look.hair === 'hitop') {
-    ctx.fillRect(hx - hrx - 1, headY - hry - 1, hrx * 2 + 2, hry - 8); // squared top
-  } else if (look.hair === 'locs') {
-    ctx.beginPath(); ctx.ellipse(hx - 2, headY - 6, hrx - 1, hry - 6, 0, Math.PI * 0.9, Math.PI * 2.05); ctx.fill();
-  } else { // fade: low dome hugging the skull
-    ctx.beginPath(); ctx.ellipse(hx - 1, headY - 4, hrx - 1, hry - 3, 0, Math.PI * 1.02, Math.PI * 1.98); ctx.fill();
-  }
-  ctx.restore();
-  // hair gloss
-  ctx.save();
-  ctx.globalAlpha = 0.16;
-  ctx.strokeStyle = '#9FB6FF'; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.ellipse(hx - 2, headY - 4, hrx - 5, hry - 7, 0, Math.PI * 1.15, Math.PI * 1.6); ctx.stroke();
-  ctx.restore();
-  if (look.hair === 'hitop') { // flat-top block above the skull
-    ctx.fillStyle = hairCol;
-    rrect(hx - 15, headY - hry - 12, 30, 15, 3); ctx.fill();
-    ctx.strokeStyle = outline; ctx.lineWidth = 2; ctx.stroke();
-    ctx.fillStyle = 'rgba(255,255,255,0.12)';
-    ctx.fillRect(hx - 15, headY - hry - 12, 30, 3);
-  }
-  if (look.hair === 'locs') { // locs swinging off the back
-    for (let i = 0; i < 5; i++) {
-      const lx = hx - hrx + 2 + i * 3.6;
-      const sway = Math.sin(tGlobal * 4 + i) * 1.5;
-      limb(lx, headY - 8 + i, lx - 4 + sway, headY + 14 + (i % 2) * 5, 2.8, hairCol);
-    }
+    ctx.drawImage(spr, dx, dy, SPRITE_SIZE, SPRITE_SIZE);
   }
 
-  // headband hugging the forehead curve
-  ctx.save();
-  ctx.beginPath(); ctx.ellipse(hx, headY, hrx + 0.5, hry + 0.5, 0, 0, Math.PI * 2); ctx.clip();
-  const bandG = ctx.createLinearGradient(0, headY - 13, 0, headY - 5);
-  bandG.addColorStop(0, shade(acc, 0.3)); bandG.addColorStop(0.5, acc); bandG.addColorStop(1, shade(acc, -0.35));
-  ctx.fillStyle = bandG;
-  ctx.fillRect(hx - hrx - 1, headY - 13, hrx * 2 + 2, 7.5);
-  ctx.restore();
-
-  // ---- face (3/4 toward the play)
-  const eyeCol = onFire ? '#E03000' : '#181410';
-  const eF = [hx + 3, headY + 1], eN = [hx + 16, headY + 2];
-  const eyeR = F.eyes === 2 ? 7.6 : 6.8, eyeH = F.eyes === 1 ? 4.6 : 7.4;
-  [eF, eN].forEach(e => {
-    ctx.fillStyle = '#FFFFFF';
-    ctx.beginPath(); ctx.ellipse(e[0], e[1], eyeR, eyeH, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = 'rgba(0,0,0,0.45)'; ctx.lineWidth = 1.4;
-    ctx.stroke();
-    ctx.fillStyle = eyeCol;
-    ctx.beginPath(); ctx.arc(e[0] + 2.2, e[1] + 0.7, 3.6, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    ctx.beginPath(); ctx.arc(e[0] + 1, e[1] - 0.6, 1, 0, Math.PI * 2); ctx.fill();
-  });
-  // brows
-  ctx.strokeStyle = hairCol; ctx.lineWidth = 3.2; ctx.lineCap = 'round';
-  const angry = onFire || F.brows === 2;
-  ctx.beginPath();
-  ctx.moveTo(eF[0] - 5, eF[1] - (angry ? 11 : 10));
-  ctx.lineTo(eF[0] + 5, eF[1] - (angry ? 7.5 : 10.5));
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(eN[0] - 5, eN[1] - (angry ? 7.5 : 10.5));
-  ctx.lineTo(eN[0] + 5, eN[1] - (angry ? 11 : 10));
-  ctx.stroke();
-  // nose
-  ctx.strokeStyle = 'rgba(0,0,0,0.4)'; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(hx + 21, headY + 6); ctx.quadraticCurveTo(hx + 23.5, headY + 9.5, hx + 20, headY + 11); ctx.stroke();
-  // mouth
-  const my = headY + 16;
-  if (onFire) {
-    ctx.fillStyle = '#5E1010';
-    rrect(hx + 4, my - 2, 15, 7, 3); ctx.fill();
-    ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 1.6;
-    ctx.beginPath(); ctx.moveTo(hx + 5.5, my + 1.4); ctx.lineTo(hx + 17.5, my + 1.4); ctx.stroke();
-  } else if (F.mouth === 1) { // grin
-    ctx.strokeStyle = '#3A1808'; ctx.lineWidth = 2.6;
-    ctx.beginPath(); ctx.arc(hx + 10, my - 3, 7.5, 0.2, Math.PI - 0.55); ctx.stroke();
-  } else if (F.mouth === 2) { // game-face shout
-    ctx.fillStyle = '#4A1A0A';
-    ctx.beginPath(); ctx.ellipse(hx + 11, my, 5, 3.8, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#F4F4F4';
-    ctx.fillRect(hx + 7.5, my - 3.2, 7, 2);
-  } else {
-    ctx.strokeStyle = '#3A1808'; ctx.lineWidth = 2.6;
-    ctx.beginPath(); ctx.moveTo(hx + 4, my); ctx.quadraticCurveTo(hx + 11, my + 2.5, hx + 17, my); ctx.stroke();
-  }
-  // chin shading
-  ctx.strokeStyle = 'rgba(0,0,0,0.12)'; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.arc(hx + 2, headY + 2, hry - 5, Math.PI * 0.28, Math.PI * 0.66); ctx.stroke();
-
-  ctx.restore();
-
-  // name label above the hair
-  const labelY = footY - 148;
+  // name label
+  const labelY = footY - SPRITE_SIZE - 8;
   ctx.font = 'bold 11px "Courier New", monospace';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.save();
-  ctx.globalAlpha = 0.8;
   ctx.lineWidth = 3;
   ctx.strokeStyle = 'rgba(0,0,0,0.7)';
   ctx.strokeText(team.playerName, p.x, labelY);
   ctx.fillStyle = '#FFF';
   ctx.fillText(team.playerName, p.x, labelY);
-  ctx.restore();
-  if (onFire) ctx.fillText('\u{1F525}', p.x, labelY - 15);
+  if (p.fireShots > 0) {
+    ctx.fillText('\u{1F525}', p.x, labelY - 14);
+  }
 }
 
-const BALL_R = 13;
 function renderBall() {
-  const r = BALL_R, bx = ball.x, by = ball.y;
-  const g = ctx.createRadialGradient(bx - r * 0.4, by - r * 0.45, r * 0.15, bx, by, r * 1.05);
-  g.addColorStop(0, '#FF9F45');
-  g.addColorStop(0.55, '#F07018');
-  g.addColorStop(1, '#A54307');
-  ctx.fillStyle = g;
+  const r = BALL_R;
+  const bx = ball.x, by = ball.y;
+  ctx.fillStyle = '#FF6B00';
   ctx.beginPath(); ctx.arc(bx, by, r, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = 'rgba(45,16,0,0.8)';
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 1.5;
   ctx.stroke();
+  // seams
   ctx.save();
-  ctx.globalAlpha = 0.5;
-  ctx.fillStyle = '#FFE0B8';
-  ctx.beginPath(); ctx.ellipse(bx - r * 0.42, by - r * 0.48, r * 0.3, r * 0.2, -0.6, 0, Math.PI * 2); ctx.fill();
-  ctx.restore();
-  // seams spin as the ball travels
-  const rot = (bx * 0.9 + by * 0.5) * 0.045;
-  ctx.save();
-  ctx.beginPath(); ctx.arc(bx, by, r - 0.6, 0, Math.PI * 2); ctx.clip();
-  ctx.translate(bx, by); ctx.rotate(rot);
-  ctx.strokeStyle = 'rgba(70,25,0,0.85)';
-  ctx.lineWidth = 1.8;
+  ctx.beginPath(); ctx.arc(bx, by, r, 0, Math.PI * 2); ctx.clip();
   ctx.beginPath();
-  ctx.moveTo(-r, 0); ctx.lineTo(r, 0);
-  ctx.moveTo(0, -r); ctx.lineTo(0, r);
-  ctx.arc(-r * 0.95, 0, r * 0.95, -0.95, 0.95);
-  ctx.arc(r * 0.95, 0, r * 0.95, Math.PI - 0.95, Math.PI + 0.95);
+  ctx.moveTo(bx - r, by); ctx.lineTo(bx + r, by);
+  ctx.moveTo(bx, by - r); ctx.lineTo(bx, by + r);
+  ctx.arc(bx - r * 0.9, by, r * 0.9, -0.9, 0.9);
+  ctx.arc(bx + r * 0.9, by, r * 0.9, Math.PI - 0.9, Math.PI + 0.9);
   ctx.stroke();
   ctx.restore();
 }
@@ -1873,63 +1500,51 @@ function renderBall() {
 function renderHUD() {
   ctx.textBaseline = 'middle';
   if (mode === 'practice') {
-    // shootaround scoreboard plate
-    drawPanel(CX - 190, 14, 380, 52, '#EE6723');
+    // shootaround scoreboard: PERCENT + STREAK instead of score/clock
     const pct = prac.attempts ? Math.round(prac.makes * 100 / prac.attempts) + '%' : '--';
-    ctx.font = 'bold 26px "Courier New", monospace';
+    ctx.font = 'bold 30px "Courier New", monospace';
     ctx.textAlign = 'left';
     ctx.fillStyle = '#FED100';
-    ctx.fillText('PCT ' + pct, CX - 170, 41);
+    ctx.fillText('PCT ' + pct, 48, 42);
     ctx.textAlign = 'right';
     ctx.fillStyle = '#EE6723';
-    ctx.fillText('STK ' + players[0].streak, CX + 170, 41);
+    ctx.fillText('STREAK ' + players[0].streak, W - 48, 42);
     ctx.textAlign = 'center';
-    ctx.font = 'bold 13px "Courier New", monospace';
+    ctx.font = 'bold 18px "Courier New", monospace';
     ctx.fillStyle = '#9AB0C8';
-    ctx.fillText('PRACTICE', CX, 41);
+    ctx.fillText('PRACTICE', CX, 42);
   } else {
-  // hanging scoreboard: team plates + clock plate
-  drawPanel(30, 16, 216, 48, shade(TEAMS[0].main, 0.15), 10);
-  drawPanel(W - 246, 16, 216, 48, shade(TEAMS[1].main, 0.15), 10);
-  drawPanel(CX - 74, 10, 148, 58, '#EE6723', 10);
-  const FW = 34, FH = 22;
-  drawJamFlag(42, 40 - FH / 2, FW, FH);
-  (TEAMS[1].drawFlag || drawBahFlag)(W - 42 - FW, 40 - FH / 2, FW, FH);
-  ctx.font = 'bold 27px "Courier New", monospace';
+  // scores: drawn flags + ASCII text (emoji inside aligned strings clips on mobile)
+  const FW = 30, FH = 19, FY = 42 - FH / 2;
+  drawJamFlag(48, FY, FW, FH);
+  (TEAMS[1].drawFlag || drawBahFlag)(W - 48 - FW, FY, FW, FH);
+  ctx.font = 'bold 30px "Courier New", monospace';
   ctx.textAlign = 'left';
   ctx.fillStyle = TEAMS[0].accent;
-  ctx.fillText(TEAMS[0].abbr, 42 + FW + 10, 41);
-  ctx.textAlign = 'right';
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillText(String(scores[0]), 236, 41);
+  ctx.fillText(TEAMS[0].abbr + '  ' + scores[0], 48 + FW + 10, 42);
   ctx.textAlign = 'right';
   ctx.fillStyle = TEAMS[1].accent;
-  ctx.fillText(TEAMS[1].abbr, W - 42 - FW - 10, 41);
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillText(String(scores[1]), W - 236, 41);
-  // clock
+  ctx.fillText(scores[1] + '  ' + TEAMS[1].abbr, W - 48 - FW - 10, 42);
+  // timer
   ctx.textAlign = 'center';
-  ctx.font = 'bold 32px "Courier New", monospace';
+  ctx.font = 'bold 34px "Courier New", monospace';
   if (suddenDeath) {
     ctx.fillStyle = '#FF5050';
-    ctx.fillText('OT', CX, 40);
+    ctx.fillText('OT', CX, 42);
   } else {
     const t = Math.ceil(timeLeft);
     const mm = Math.floor(t / 60), ss = ('0' + (t % 60)).slice(-2);
     ctx.fillStyle = timeLeft <= 10 ? '#FF5050' : '#FFFFFF';
-    ctx.fillText(mm + ':' + ss, CX, 40);
+    ctx.fillText(mm + ':' + ss, CX, 42);
   }
   }
-  // fire: the hot player's plate burns instead of another text row
+  // fire indicators
+  ctx.font = 'bold 13px "Courier New", monospace';
   players.forEach((p, i) => {
     if (p.fireShots > 0) {
-      const pulse = 0.5 + 0.5 * Math.sin(tGlobal * 10);
-      ctx.save();
-      ctx.globalAlpha = 0.45 + 0.4 * pulse;
-      ctx.strokeStyle = '#FF7A1A'; ctx.lineWidth = 4;
-      rrect(i === 0 ? 30 : W - 246, 16, 216, 48, 10); ctx.stroke();
-      ctx.restore();
+      ctx.fillStyle = '#FF8C00';
+      ctx.textAlign = i === 0 ? 'left' : 'right';
+      ctx.fillText('\u{1F525} ' + TEAMS[i].playerName + ' ON FIRE', i === 0 ? 48 : W - 48, 70);
     }
   });
   // pause button (tap or P)
@@ -1946,6 +1561,13 @@ function renderHUD() {
   const actLabel = mode === 'practice' || (ball.mode === 'held' && ball.holder === players[0]) ? 'SHOOT' : 'STEAL';
   const btnA = document.getElementById('tA');
   if (btnA.textContent !== actLabel) btnA.textContent = actLabel;
+  ctx.font = '12px "Courier New", monospace';
+  ctx.fillStyle = '#9AB0C8';
+  ctx.textAlign = 'left';
+  const touchOn = getComputedStyle(touchPanel).display !== 'none';
+  ctx.fillText(touchOn ? 'P1 • touch controls' : 'P1 • ←→ move • ↑ jump • SPACE shoot/steal • P pause', COURT.left, 486);
+  ctx.textAlign = 'right';
+  ctx.fillText(TEAMS[1].playerName + ' • CPU Lv.' + (curCpuLevel + 1), COURT.right + 24, 486);
 }
 
 function renderBanner() {
@@ -1961,10 +1583,14 @@ function renderBanner() {
   ctx.restore();
 }
 
-function renderStripes() { // one slim identity bar: green / gold / orange
-  ctx.fillStyle = '#009B3A'; ctx.fillRect(0, H - 8, W / 3, 8);
-  ctx.fillStyle = '#FED100'; ctx.fillRect(W / 3, H - 8, W / 3, 8);
-  ctx.fillStyle = '#EE6723'; ctx.fillRect(W * 2 / 3, H - 8, W / 3, 8);
+function renderStripes() {
+  const stripes = ['#009B3A', '#FFD700', '#000000', '#00778B', '#FAD44D'];
+  stripes.forEach((c, i) => {
+    ctx.fillStyle = c;
+    ctx.globalAlpha = 0.16;
+    ctx.fillRect(0, 430 + i * 14, W, 14);
+  });
+  ctx.globalAlpha = 1;
 }
 
 function helpRect()     { return { x: CX - 215, y: 428, w: 205, h: 34 }; }
@@ -1972,7 +1598,7 @@ function boardRect()    { return { x: CX + 10, y: 428, w: 205, h: 34 }; }
 function goRect()       { return { x: CX - 150, y: 356, w: 140, h: 42 }; }
 function skipRect()     { return { x: CX + 10, y: 356, w: 140, h: 42 }; }
 function overPlayRect() { return { x: CX - 100, y: 268, w: 200, h: 46 }; }
-function pauseBtnRect() { return { x: CX - 24, y: 76, w: 48, h: 26 }; }
+function pauseBtnRect() { return { x: CX - 24, y: 56, w: 48, h: 26 }; }
 function resumeRect()   { return { x: CX - 215, y: 300, w: 205, h: 46 }; }
 function quitRect()     { return { x: CX + 10, y: 300, w: 205, h: 46 }; }
 
@@ -2251,40 +1877,65 @@ function drawUsaFlag(x, y, w, h) { // seven visible stripes, starred canton
 }
 
 function renderTitle() {
-  const glow = ctx.createRadialGradient(CX, 150, 40, CX, 200, 420);
-  glow.addColorStop(0, 'rgba(238,103,35,0.14)');
-  glow.addColorStop(0.5, 'rgba(254,209,0,0.05)');
-  glow.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, W, H);
   renderStripes();
-  drawLogo(CX, 104, 88);
 
-  // matchup: centered ASCII text + drawn flags (identical on every platform)
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = 'bold 64px Arial, sans-serif';
+  ctx.fillStyle = '#FFD700';
+  ctx.fillText('JA JAM', CX, 108);
+
+  // matchup: centered ASCII text + canvas-drawn flags (identical on every platform)
   ctx.font = 'bold 19px Arial, sans-serif';
   ctx.fillStyle = '#FFFFFF';
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   const matchup = 'JAMAICA  vs  ' + TEAMS[1].full.replace('TEAM ', '');
-  ctx.fillText(matchup, CX, 178);
+  ctx.fillText(matchup, CX, 176);
   const half = ctx.measureText(matchup).width / 2;
   const fw = 27, fh = 17;
-  drawJamFlag(CX - half - 9 - fw, 178 - fh / 2, fw, fh);
-  (TEAMS[1].drawFlag || drawBahFlag)(CX + half + 9, 178 - fh / 2, fw, fh);
+  drawJamFlag(CX - half - 9 - fw, 176 - fh / 2, fw, fh);
+  (TEAMS[1].drawFlag || drawBahFlag)(CX + half + 9, 176 - fh / 2, fw, fh);
 
+  // vertical menu: arrows + Enter, tap, or touch D-pad + action button
+  ctx.textBaseline = 'middle';
   MENU.forEach((m, i) => {
     const r = menuRect(i);
     const sel = i === menuSel;
-    drawBtn(r, m.label(), { sel });
     if (sel) {
-      ctx.fillStyle = '#FED100';
-      ctx.font = 'bold 20px "Courier New", monospace';
-      ctx.textAlign = 'right'; ctx.fillText('>', r.x - 10, r.y + r.h / 2);
-      ctx.textAlign = 'left'; ctx.fillText('<', r.x + r.w + 10, r.y + r.h / 2);
+      ctx.fillStyle = 'rgba(0,155,58,0.55)';
+      rrect(r.x, r.y, r.w, r.h, 9); ctx.fill();
+      ctx.strokeStyle = '#FFD700'; ctx.lineWidth = 3;
+    } else {
+      ctx.strokeStyle = 'rgba(154,176,200,0.55)'; ctx.lineWidth = 2;
+    }
+    rrect(r.x, r.y, r.w, r.h, 9); ctx.stroke();
+    ctx.font = 'bold 18px Arial, sans-serif';
+    ctx.fillStyle = sel ? '#FFFFFF' : '#9AB0C8';
+    ctx.textAlign = 'center';
+    ctx.fillText(m.label(), r.x + r.w / 2, r.y + r.h / 2);
+    if (sel) { // BACKCOURT-orange selection carets
+      ctx.fillStyle = '#EE6723';
+      ctx.font = 'bold 18px "Courier New", monospace';
+      const blink = Math.floor(tGlobal * 3) % 2 ? '>' : '»';
+      ctx.textAlign = 'right'; ctx.fillText(blink, r.x - 8, r.y + r.h / 2);
+      ctx.textAlign = 'left'; ctx.fillText(blink === '>' ? '<' : '«', r.x + r.w + 8, r.y + r.h / 2);
     }
   });
+  ctx.textAlign = 'center';
+  ctx.font = '12px "Courier New", monospace';
+  ctx.fillStyle = '#9AB0C8';
+  const touchOn = getComputedStyle(touchPanel).display !== 'none';
+  ctx.fillText(touchOn ? 'd-pad moves - SHOOT selects' : 'arrows move - ENTER selects', CX, 208);
 
-  drawBtn(helpRect(), 'HOW TO PLAY  [H]', { variant: 'ghost', font: '13px "Courier New", monospace' });
-  drawBtn(boardRect(), 'LEADERBOARD  [L]', { variant: 'ghost', font: '13px "Courier New", monospace' });
+  // how-to-play + leaderboard buttons
+  ctx.strokeStyle = 'rgba(154,176,200,0.7)';
+  ctx.lineWidth = 2;
+  ctx.font = '14px "Courier New", monospace';
+  ctx.fillStyle = '#9AB0C8';
+  const hb = helpRect();
+  rrect(hb.x, hb.y, hb.w, hb.h, 9); ctx.stroke();
+  ctx.fillText('HOW TO PLAY  [H]', hb.x + hb.w / 2, hb.y + hb.h / 2);
+  const lb = boardRect();
+  rrect(lb.x, lb.y, lb.w, lb.h, 9); ctx.stroke();
+  ctx.fillText('LEADERBOARD  [L]', lb.x + lb.w / 2, lb.y + lb.h / 2);
 }
 
 function renderHelp() {
@@ -2329,7 +1980,6 @@ const BC_ORANGE = '#EE6723';
 function renderDynastyIntro() {
   ctx.fillStyle = '#0B0B0C'; ctx.fillRect(0, 0, W, H);
   renderStripes();
-  drawPanel(CX - 330, 44, 660, 424, '#EE6723', 16);
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.font = 'bold 54px Arial, sans-serif';
   ctx.fillStyle = '#FED100';
@@ -2364,7 +2014,6 @@ function renderDynastyIntro() {
 function renderMatchup() {
   ctx.fillStyle = '#0B0B0C'; ctx.fillRect(0, 0, W, H);
   renderStripes();
-  drawPanel(CX - 300, 64, 600, 366, '#EE6723', 16);
   const t = dynTeam();
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
 
@@ -2393,18 +2042,28 @@ function renderMatchup() {
     ctx.fillText('THE GOLD-MEDAL FINAL', CX, 280);
   }
 
-  drawBtn(matchupPlayRect(), 'TIP OFF', { variant: 'primary' });
+  const b = matchupPlayRect();
+  ctx.fillStyle = '#009B3A';
+  rrect(b.x, b.y, b.w, b.h, 10); ctx.fill();
+  ctx.lineWidth = 3; ctx.strokeStyle = '#FED100'; ctx.stroke();
+  ctx.font = 'bold 18px Arial, sans-serif';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText('TIP OFF', CX, b.y + b.h / 2);
   ctx.font = '12px "Courier New", monospace';
   ctx.fillStyle = '#9AB0C8';
-  ctx.textAlign = 'center';
-  ctx.fillText('(or press Enter)', CX, matchupPlayRect().y + 64);
-  drawBtn(matchupBackRect(), '< BACK [ESC]', { variant: 'ghost', font: '13px "Courier New", monospace' });
+  ctx.fillText('(or press Enter)', CX, b.y + b.h + 18);
+
+  const bk = matchupBackRect();
+  ctx.strokeStyle = 'rgba(154,176,200,0.7)'; ctx.lineWidth = 2;
+  rrect(bk.x, bk.y, bk.w, bk.h, 8); ctx.stroke();
+  ctx.font = '13px "Courier New", monospace';
+  ctx.fillStyle = '#9AB0C8';
+  ctx.fillText('< BACK [ESC]', bk.x + bk.w / 2, bk.y + bk.h / 2);
 }
 
 function renderDynastyOver() {
-  ctx.fillStyle = 'rgba(8,8,10,0.82)';
+  ctx.fillStyle = 'rgba(11,11,12,0.92)';
   ctx.fillRect(0, 0, W, H);
-  drawPanel(CX - 270, 62, 540, 310, '#EE6723', 16);
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   const won = dynResult === 'win';
   ctx.font = 'bold 40px Arial, sans-serif';
@@ -2493,7 +2152,12 @@ function renderHoops() {
     }
   });
 
-  drawBtn(hoopsBackRect(), '< BACK [ESC]', { variant: 'ghost', font: '13px "Courier New", monospace' });
+  const bk = hoopsBackRect();
+  ctx.strokeStyle = 'rgba(154,176,200,0.7)'; ctx.lineWidth = 2;
+  rrect(bk.x, bk.y, bk.w, bk.h, 8); ctx.stroke();
+  ctx.font = '13px "Courier New", monospace';
+  ctx.fillStyle = '#9AB0C8';
+  ctx.fillText('< BACK [ESC]', bk.x + bk.w / 2, bk.y + bk.h / 2);
 
   ctx.font = '12px "Courier New", monospace';
   ctx.fillStyle = '#9AB0C8';
@@ -2567,7 +2231,14 @@ function renderWin() {
     ctx.fillStyle = '#9AB0C8';
     ctx.fillText('lose and it posts to the leaderboard', CX, 238);
     const b = overPlayRect();
-    drawBtn(b, 'PLAY AGAIN', { variant: 'primary' });
+    ctx.fillStyle = team.main;
+    rrect(b.x, b.y, b.w, b.h, 10); ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = team.accent;
+    ctx.stroke();
+    ctx.font = 'bold 18px Arial, sans-serif';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText('PLAY AGAIN', CX, b.y + b.h / 2);
     ctx.font = '13px "Courier New", monospace';
     ctx.fillStyle = '#9AB0C8';
     ctx.fillText('(or press Enter)', CX, b.y + b.h + 20);
@@ -2669,7 +2340,15 @@ function renderBoard() {
     ctx.textAlign = 'center';
   }
 
-  drawBtn(playAgainRect(), 'PLAY', { variant: 'primary' });
+  const b = playAgainRect();
+  ctx.fillStyle = '#009B3A';
+  rrect(b.x, b.y, b.w, b.h, 10); ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#FFD700';
+  ctx.stroke();
+  ctx.font = 'bold 17px Arial, sans-serif';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText('PLAY', CX, b.y + b.h / 2);
   if (!Leaderboard.isLive) {
     ctx.font = '11px "Courier New", monospace';
     ctx.fillStyle = '#9AB0C8';
