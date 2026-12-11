@@ -66,7 +66,7 @@
 </div>
 <input id="ini" maxlength="3" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="your initials"
   style="position:fixed; left:50%; top:60%; width:1px; height:1px; opacity:0.01; border:none; padding:0; background:transparent; color:transparent;">
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.js"></script>
 <script>
 'use strict';
 
@@ -115,8 +115,8 @@ rollName(TEAMS[1]);
 // ============================================================ leaderboard (Supabase)
 const SCORE_CAP = 999; // leaderboard score = session run total across games (arcade 3 digits)
 const CONFIG = {
-  SUPABASE_URL: '',      // e.g. 'https://xxxx.supabase.co'
-  SUPABASE_ANON_KEY: '', // anon public key (safe to ship client-side; RLS enforces rules)
+  SUPABASE_URL: 'https://qroyxhfixbmhmyfvsfal.supabase.co', // Supabase project "ja-jam"
+  SUPABASE_ANON_KEY: 'sb_publishable_j_bib_VgdN83g-vioTxXyA_lCaEOtmi', // publishable key: safe client-side; RLS + grants enforce read/append-only
 };
 
 const Leaderboard = (() => {
