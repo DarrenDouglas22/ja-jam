@@ -16,8 +16,10 @@
     background: #0A1628;
     box-shadow: 0 0 60px rgba(0, 119, 139, 0.35);
     border-radius: 6px;
-    /* responsive: scale the element only — internal resolution stays 800x500 */
-    max-width: 100%;
+    /* responsive: scale the element only — internal resolution stays 800x500.
+       Fit BOTH width and height (8:5) so landscape phones don't crop the court. */
+    width: min(100vw, 160vh);
+    width: min(100vw, 160dvh);
     height: auto;
   }
   /* touch controls: hidden unless on a touch device (or forced with ?touch) */
